@@ -1,0 +1,23 @@
+# HVI3D GNS baseline (PhysicsNeMo MeshGraphNet).
+data_root: /data/nvme8_raid0/Projects/NeuralLagrangianSolver/data/hvi3d/main
+normalization_path: /home/jade/Projects/Transolver-3/output/hvi3d_seven_field/normalization.json
+# One local core plus complete ten-hop context per rank. No neighbor/edge cap.
+core_target_size: 16384
+grid_cell_size: 0.006
+accumulation_steps: 1
+processor_width: 128
+encoder_width: 256
+decoder_width: 256
+processor_steps: 10
+radius: 0.0004
+checkpoint_segments: 5
+precision: bf16
+max_updates: 120000
+warmup_updates: 5000
+# Peak = lr_reference * sqrt(world_size * accumulation_steps / lr_reference_batch).
+lr_reference: 0.001
+lr_reference_batch: 32
+min_lr_ratio: 0.1
+save_every: 1000
+validation_every: 1000
+validation_samples: 12

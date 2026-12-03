@@ -1,0 +1,11 @@
+# HVI3D GNS full-resolution evaluation.
+data_root: /data/nvme8_raid0/Projects/NeuralLagrangianSolver/data/hvi3d/main
+evaluation_index: /data/nvme8_raid0/Projects/NeuralLagrangianSolver/data/hvi3d/evaluation/dataset.h5
+# Model, normalization and radius come from the checkpoint.
+# Full graph at every step; edge batches bound only independent MLP workspace.
+precision: bf16
+query_chunk_size: 2000000
+edge_batch_size: 1000000
+rollout_steps: 36
+gpu_memory_limit_gib: 133
+cpu_memory_limit_gib: 96

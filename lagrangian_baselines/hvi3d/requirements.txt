@@ -1,0 +1,12 @@
+# Additions to the existing root .venv (Python 3.12 / torch 2.13.0+cu130).
+# Install through scripts/setup_env.sh; do not use `uv sync` for these extras.
+# Existing PhysicsNeMo dependencies remain governed by the upstream uv.lock.
+torch-geometric==2.8.0.post1
+# PyPI sdist SHA256: 69b3aa435f2424ac6a1bfb6ff702da6eb73b33ca0db38fb26989c74159258e47
+torch-scatter==2.1.2
+pyparsing==3.3.3
+xxhash==4.1.0
+pytest==9.1.1
+psutil==7.2.2
+# Training curves and diagnostics.
+matplotlib==3.11.0
