@@ -1,54 +1,22 @@
-"""One case worker per requested GPU; test completes before valid starts."""
+"""Coordinate case selection, GPU workers, resumable results, and summaries."""
 
-import argparse
 import json
 import os
 import subprocess
 import sys
 import time
-import traceback
 from dataclasses import asdict
 from pathlib import Path
 
-from ..config import EvalConfig, validate
-from ..data.sampling import split_cases
-from ..data.source import HVISource, InvalidCaseData
-from ..runtime.artifacts import digest, file_digest, provenance, write_json
-from ..runtime.checkpoint import load_checkpoint
-from ..runtime.distributed import run_lock
+from ..checkpoint import load_checkpoint
+from ..config import validate
+from ..data.splits import select_evaluation_cases
+from ..runtime.files import digest, directory_lock, file_digest, write_json
+from ..runtime.provenance import provenance
 from .metrics import METRIC_PROTOCOL
 from .results import completed_case, summarize_experiment, summarize_split
 
 EXECUTION_VERSION = "hvi3d_full_graph_edge_batches_v2"
-
-
-def select_cases(config, split, requested=None):
-    index = (
-        Path(config.evaluation_index)
-        if split == "extra"
-        else Path(config.data_root) / "dataset.h5"
-    )
-    with HVISource(index) as source:
-        fingerprint = source.fingerprint()
-        if split == "extra":
-            with HVISource(Path(config.data_root) / "dataset.h5") as main:
-                allowed = sorted(set(source.case_keys) - set(main.case_keys))
-        else:
-            allowed = split_cases(
-                config.data_root, "train" if split == "background" else split
-            )
-    if split == "background" and requested is None:
-        raise ValueError("Background requires its explicit frozen 118-case list")
-    cases = allowed if requested is None else list(requested)
-    if (
-        not cases
-        or not all(isinstance(case, str) for case in cases)
-        or len(cases) != len(set(cases))
-    ):
-        raise ValueError("Case selection must be a nonempty unique string list")
-    if not set(cases) <= set(allowed):
-        raise ValueError(f"Requested cases do not belong to {split}")
-    return index, [case for case in allowed if case in set(cases)], fingerprint
 
 
 def run_evaluate(
@@ -71,7 +39,7 @@ def run_evaluate(
     checkpoint_path = Path(checkpoint_path).resolve()
     checkpoint = load_checkpoint(checkpoint_path)
     checkpoint_sha = file_digest(checkpoint_path)
-    with run_lock(output):
+    with directory_lock(output):
         run_path = output / "_records/run.json"
         if any(output.iterdir()) and not resume:
             raise FileExistsError("Use a new evaluation output or --resume")
@@ -80,7 +48,9 @@ def run_evaluate(
         selections = {}
         identities = {}
         for split in splits:
-            index, keys, fingerprint = select_cases(config, split, cases)
+            index, keys, fingerprint = select_evaluation_cases(
+                config.data_root, config.evaluation_index, split, cases
+            )
             selections[split] = {"index": str(index), "cases": keys}
             identities[split] = {
                 "task_protocol": checkpoint["task_protocol"],
@@ -160,7 +130,13 @@ def run_evaluate(
                     )
                     with log_path.open("w") as log:
                         process = subprocess.Popen(  # noqa: S603 -- fixed internal worker, explicit argv and GPU environment
-                            [sys.executable, "-m", __name__, "--job", str(job_path)],
+                            [
+                                sys.executable,
+                                "-m",
+                                "lagrangian_baselines.hvi3d.evaluation.worker",
+                                "--job",
+                                str(job_path),
+                            ],
                             env=env,
                             stdout=log,
                             stderr=subprocess.STDOUT,
@@ -188,78 +164,3 @@ def run_evaluate(
             )
             result = summarize_experiment(output, summaries, run)
         return result
-
-
-def run_worker(job):
-    import torch
-
-    from ..models.gns import ModelSpec, build_model
-    from ..runtime.device import configure_device
-    from ..task import HVI3DTask
-    from .rollout import run_case
-
-    config = validate(EvalConfig(**job["config"]))
-    device = torch.device("cuda:0")
-    output = Path(job["output"])
-    device_record = configure_device(device, config.gpu_memory_limit_gib)
-    write_json(
-        output / f"_records/{job['split']}.device{job['rank']}.json", device_record
-    )
-    checkpoint = load_checkpoint(job["checkpoint"])
-    model = build_model(ModelSpec(**checkpoint["model_spec"])).to(device)
-    model.load_state_dict(checkpoint["model"], strict=True)
-    model.eval()
-    task = HVI3DTask(checkpoint["normalization"])
-    progress = output / f"_records/{job['split']}.progress{job['rank']}.json"
-    with HVISource(job["index"]) as source:
-        for case in job["cases"]:
-            failure = None
-            try:
-                run_case(
-                    model,
-                    task,
-                    source,
-                    case,
-                    checkpoint["radius"],
-                    config,
-                    device,
-                    output / job["split"],
-                    job["identity"],
-                    export=job["export"],
-                    progress_path=progress,
-                )
-            except (
-                torch.cuda.OutOfMemoryError,
-                InvalidCaseData,
-                FloatingPointError,
-            ) as error:
-                failure = {
-                    "case_key": case,
-                    "error_type": type(error).__name__,
-                    "error": str(error),
-                    "identity": job["identity"],
-                    "traceback": traceback.format_exc(),
-                }
-            except Exception as error:
-                write_json(
-                    output / job["split"] / case / "failure.json",
-                    {
-                        "case_key": case,
-                        "error_type": type(error).__name__,
-                        "error": str(error),
-                        "identity": job["identity"],
-                        "traceback": traceback.format_exc(),
-                        "worker_fatal": True,
-                    },
-                )
-                raise
-            # Exiting the exception block releases the traceback and its GPU tensors.
-            if failure is not None:
-                write_json(output / job["split"] / case / "failure.json", failure)
-            torch.cuda.empty_cache()
-
-
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Internal assigned-case worker")
-    parser.add_argument("--job", required=True)
-    run_worker(json.loads(Path(parser.parse_args().job).read_text()))

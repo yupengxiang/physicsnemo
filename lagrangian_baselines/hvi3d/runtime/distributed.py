@@ -1,18 +1,18 @@
 """Small torchrun/DDP boundary shared by training, checkpoints and diagnostics."""
 
-import fcntl
 import hashlib
 import os
 import random
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import timedelta
-from pathlib import Path
 
 import numpy as np
 import torch
 import torch.distributed as dist
 from physicsnemo.distributed import DistributedManager
 from torch.nn.parallel import DistributedDataParallel
+
+from .files import directory_lock
 
 
 def world_size():
@@ -25,11 +25,6 @@ def rank():
 
 def is_primary():
     return rank() == 0
-
-
-def sample_draw(update, local_samples, offset=0):
-    """Disjoint, reproducible global draws, ordered by update then rank."""
-    return update * local_samples * world_size() + offset * world_size() + rank()
 
 
 def initialize(device):
@@ -100,26 +95,12 @@ def primary_call(function):
 
 @contextmanager
 def run_lock(output):
-    """Hold the output directory itself exclusively, without creating lock files."""
-
-    def acquire():
-        directory = Path(output)
-        directory.mkdir(parents=True, exist_ok=True)
-        descriptor = os.open(directory, os.O_RDONLY)
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            os.close(descriptor)
-            raise RuntimeError(f"Output is already in use: {directory}") from None
-        return descriptor
-
-    descriptor = primary_call(acquire)
-    try:
+    """Acquire the local directory lock on rank 0 and broadcast acquisition errors."""
+    with ExitStack() as stack:
+        primary_call(lambda: stack.enter_context(directory_lock(output)))
+        # Only rank 0 owns a context. Cleanup never waits for peers while
+        # unwinding a rank-local failure.
         yield
-    finally:
-        # Never wait for peers while unwinding a rank-local failure.
-        if is_primary():
-            os.close(descriptor)
 
 
 def rng_state(device):

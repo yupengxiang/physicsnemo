@@ -16,7 +16,7 @@ import h5py
 import numpy as np
 import torch
 
-from ..task import FIELD_SPECS, STATE_WIDTH
+from ..schema import FIELD_SPECS, STATE_WIDTH
 
 try:
     import hdf5plugin  # noqa: F401 -- registers filters for compressed case files

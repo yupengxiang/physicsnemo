@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 import torch
 
-from ..graph.partition import select_grid_core
+from ..training.core_sampling import select_grid_core
 
 
 def select(points, target=8, cell_size=1.0, anchor=None, **overrides):

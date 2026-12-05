@@ -1,6 +1,6 @@
 # HVI3D 模型配置
 
-[GNS 训练](gns_train.yaml)和[GNS 推理](gns_inference.yaml)提供必填数据路径及运行参数；对应实现为 [models/gns.py](../models/gns.py)。配置按 `<模型>_<用途>.yaml` 命名。当前 CLI 和 benchmark 默认使用这两份 GNS 配置。
+[GNS 训练](gns_train.yaml)和[GNS 评估](gns_eval.yaml)提供必填数据路径及运行参数；对应实现为 [models/gns.py](../models/gns.py)。配置按 `<模型>_<用途>.yaml` 命名：训练和 benchmark 默认读取 `gns_train.yaml`，evaluate 默认读取 `gns_eval.yaml`。
 
 数值默认值及启动校验在 [config.py](../config.py)；机器路径没有代码默认值，未知字段直接报错。
 

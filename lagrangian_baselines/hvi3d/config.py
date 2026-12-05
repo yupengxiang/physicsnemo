@@ -6,8 +6,6 @@ from pathlib import Path
 
 import yaml
 
-ROOT = Path(__file__).resolve().parent
-
 
 @dataclass(frozen=True)
 class TrainConfig:

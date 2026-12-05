@@ -7,9 +7,9 @@ from pathlib import Path
 
 import torch
 
-from ..models.gns import ModelSpec
-from ..task import TASK_PROTOCOL
-from . import distributed
+from .models.gns import ModelSpec
+from .runtime import distributed
+from .task import TASK_PROTOCOL
 
 FORMAT = "hvi3d_checkpoint_v2"
 GRAPH_PROTOCOL = "strict_radius_fp64_all_incoming_edges_v1"

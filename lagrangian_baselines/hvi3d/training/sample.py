@@ -7,10 +7,10 @@ import torch
 from torch_geometric.data import Data
 
 from ..graph.halo import core_halo
-from ..graph.partition import select_grid_core
 from ..graph.radius import build_radius_graph, edge_features
 from ..runtime.device import autocast, check_cpu_budget, synchronize
 from ..task import loss_from_outputs
+from .core_sampling import select_grid_core
 
 
 @dataclass

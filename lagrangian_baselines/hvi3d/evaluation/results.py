@@ -5,7 +5,7 @@ import json
 import time
 from pathlib import Path
 
-from ..runtime.artifacts import write_json
+from ..runtime.files import write_json
 from .metrics import METRIC_PROTOCOL, aggregate_cases
 
 

@@ -10,7 +10,7 @@
 CUDA_VISIBLE_DEVICES='' .venv/bin/python -m pytest lagrangian_baselines/hvi3d/tests -q
 CUDA_VISIBLE_DEVICES=3 .venv/bin/python -m pytest \
   lagrangian_baselines/hvi3d/tests/test_graph_model.py \
-  lagrangian_baselines/hvi3d/tests/test_partition.py -q
+  lagrangian_baselines/hvi3d/tests/test_core_sampling.py -q
 .venv/bin/ruff check lagrangian_baselines/hvi3d
 .venv/bin/ruff format --check lagrangian_baselines/hvi3d
 ```
@@ -18,6 +18,10 @@ CUDA_VISIBLE_DEVICES=3 .venv/bin/python -m pytest \
 DDP 测试启动三个本机 Gloo 进程，要求可用的本机网络；CUDA 专项需要可见且空闲的 GPU。沙箱权限导致的不可见／连接失败应单独报告，不能当成正确性通过，也不应删除测试规避。
 
 测试集中覆盖物理变换及七场 loss、FP64 指标、严格半径边界、完整边多重集及顺序、十跳输出和全部梯度、九跳反例、分区概率、HDF5 多布局读取、训练恢复、冻结验证、DDP 样本权重、评估完整集合、身份和导出提交。图 oracle 与小数据 fixture 放在 `tests/helpers.py`。
+
+测试按行为归属组织：`test_data_reading.py` 验证 reader；`test_windows.py` 验证相邻帧抽样；`test_core_sampling.py` 验证监督 core；`test_export.py` 验证 H5/XMF；`test_training.py` 与 `test_distributed.py` 验证更新、恢复和锁；`test_evaluation.py` 验证集合选择、worker、汇总与续跑。正式模块不导入测试辅助代码。
+
+本次结构迁移的实际云端验证结果见[验证记录](refactor_validation.md)，需要本地数据、权重、CUDA 或外部 reader 的后续步骤见[重构交接](refactor_handoff.md)。该记录区分已通过、跳过和环境阻塞；已有历史测试次数不代表本次结果。
 
 | 诊断命令 | 职责 |
 |---|---|

@@ -16,10 +16,10 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from ..data.sampling import split_cases
-from ..runtime.artifacts import digest, write_json
-from ..runtime.checkpoint import load_checkpoint, reconcile_log
-from ..task import FIELD_NAMES
+from ..checkpoint import load_checkpoint, reconcile_log
+from ..data.splits import split_cases
+from ..runtime.files import digest, write_json
+from ..schema import FIELD_NAMES
 from .sample import forward_loss, prepare_sample
 
 VALIDATION_PROTOCOL = "hvi_fixed_valid_local_core_one_step_v1"

@@ -10,20 +10,22 @@ from statistics import median
 
 import torch
 
+from .. import TASK_ROOT
+from ..checkpoint import load_checkpoint
 from ..config import TrainConfig, load_config
-from ..data.source import HVISource
+from ..data.hdf5 import HVISource
 from ..models.gns import ModelSpec, build_model
 from ..runtime import distributed
-from ..runtime.artifacts import provenance, write_json
-from ..runtime.checkpoint import load_checkpoint
 from ..runtime.device import (
     configure_device,
     seed_everything,
     synchronize,
     wait_for_idle_gpus,
 )
+from ..runtime.files import write_json
+from ..runtime.provenance import provenance
 from ..task import HVI3DTask
-from ..training.loop import make_optimizer, train_update
+from ..training.step import make_optimizer, train_update
 
 
 def run(args):
@@ -131,10 +133,10 @@ def run(args):
 def main(argv=None):
     import argparse
 
-    from ..config import ROOT
-
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=ROOT / "configs/gns_train.yaml")
+    parser.add_argument(
+        "--config", type=Path, default=TASK_ROOT / "configs/gns_train.yaml"
+    )
     parser.add_argument("--checkpoint", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--gpus", nargs="+", required=True)

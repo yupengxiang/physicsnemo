@@ -17,9 +17,9 @@
 ```text
 PhysicsNeMo/
 ├── lagrangian_baselines/hvi3d/
-│   ├── cli.py, config.py, task.py
+│   ├── cli.py, config.py, schema.py, task.py, checkpoint.py
 │   ├── models/gns.py
-│   ├── configs/gns_train.yaml, gns_inference.yaml
+│   ├── configs/gns_train.yaml, gns_eval.yaml
 │   ├── data/, graph/, training/, evaluation/, runtime/
 │   ├── diagnostics/, tests/, docs/
 │   ├── requirements.txt
@@ -62,7 +62,7 @@ bash lagrangian_baselines/hvi3d/scripts/setup_env.sh
 
 ```bash
 .venv/bin/python -m lagrangian_baselines.hvi3d evaluate \
-  --config lagrangian_baselines/hvi3d/configs/gns_inference.yaml \
+  --config lagrangian_baselines/hvi3d/configs/gns_eval.yaml \
   --checkpoint outputs/hvi3d/gns/checkpoints/step_110000.pt \
   --output-dir outputs/hvi3d/gns/evaluation/new_run \
   --gpus 0 1 2 3 --splits test valid
@@ -71,6 +71,8 @@ bash lagrangian_baselines/hvi3d/scripts/setup_env.sh
 每卡独立处理工况，test 完成后再运行 valid。默认每例完整图推进 36 帧，只保存逐例指标和汇总；`--splits test --case trajectory_000407` 可指定单例，`--case-file` 可指定 JSON 列表。卡被占用时可用 `--wait-gpu 秒数` 等待。
 
 `--resume` 跳过身份一致且完整的结果，失败或缺失工况从第一帧重跑；配置身份变化需要新输出目录。显式加 `--export-trajectories` 才生成 H5/XMF；为已有指标补导出时使用 `--resume --export-trajectories`。缺失工况时不生成完整划分总分。
+
+评估配置现名为 `gns_eval.yaml`。已有启动脚本若显式指定旧名 `gns_inference.yaml`，请更新该路径；配置键值、公共命令和既有 v2 权重格式保持不变。结构迁移及本地验收清单见[重构交接](docs/refactor_handoff.md)。
 
 ## 测速与曲线
 

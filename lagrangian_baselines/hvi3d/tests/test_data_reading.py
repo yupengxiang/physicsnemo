@@ -5,8 +5,52 @@ import numpy as np
 import pytest
 import torch
 
-from lagrangian_baselines.hvi3d.data.source import HVISource, _mapped_array
-from lagrangian_baselines.hvi3d.task import FIELD_SPECS
+from lagrangian_baselines.hvi3d.data.hdf5 import HVISource, _mapped_array
+from lagrangian_baselines.hvi3d.data.splits import split_cases
+from lagrangian_baselines.hvi3d.schema import FIELD_SPECS
+
+from .helpers import make_canonical
+
+
+@pytest.fixture
+def canonical(tmp_path):
+    return make_canonical(tmp_path)
+
+
+def test_source_preserves_external_links_rows_and_physical_times(canonical):
+    root, keys, ids, times = canonical
+    assert split_cases(root, "train") == keys
+    with HVISource(root / "dataset.h5") as source:
+        assert source.case_keys == tuple(sorted(keys))
+        assert source.n_frames(keys[0]) == 3 and source.n_particles(keys[0]) == 4
+        state = source.read_state(keys[0], 1)
+        assert (
+            state.device.type == "cpu"
+            and state.dtype == torch.float32
+            and state.shape == (4, 16)
+        )
+        np.testing.assert_array_equal(source.particle_ids(keys[0]), ids)
+        np.testing.assert_array_equal(source.times(keys[0]), times)
+        assert source.case_name(keys[0]) == "physical_case"
+        refs = source.read_references(keys[0])
+        assert set(refs) == {"object", "mass_initial", "density_initial"}
+        assert refs["object"].flatten().tolist() == [1, 0, 1, 0]
+        with pytest.raises(IndexError):
+            source.read_state(keys[0], 3)
+        before = source.fingerprint()
+    with h5py.File(root / f"{keys[0]}.h5", "r+") as case:
+        case[keys[0]].attrs["new_metadata"] = "changed"
+    with HVISource(root / "dataset.h5") as source:
+        assert source.fingerprint() != before
+
+
+def test_missing_physical_time_is_never_replaced_with_frame_indices(canonical):
+    root, keys, _, _ = canonical
+    with h5py.File(root / f"{keys[0]}.h5", "r+") as case:
+        del case[keys[0]]["times"]
+    with HVISource(root / "dataset.h5") as source:
+        with pytest.raises(ValueError, match="frame indices are not seconds"):
+            source.times(keys[0])
 
 
 def source_file(tmp_path, layout="contiguous"):

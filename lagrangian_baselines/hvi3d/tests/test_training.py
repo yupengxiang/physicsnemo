@@ -7,17 +7,18 @@ from dataclasses import replace
 import pytest
 import torch
 
-from ..config import TrainConfig, load_config, validate
-from ..data.source import HVISource
-from ..models.gns import ModelSpec, build_model
-from ..runtime import distributed
-from ..runtime.checkpoint import (
+from ..checkpoint import (
     atomic_save,
     load_checkpoint,
     weights_payload,
 )
+from ..config import TrainConfig, load_config, validate
+from ..data.hdf5 import HVISource
+from ..models.gns import ModelSpec, build_model
+from ..runtime import distributed
+from ..runtime.files import directory_lock
 from ..task import HVI3DTask
-from ..training import loop, sample, validation
+from ..training import runner, sample, step, validation
 from .helpers import MemorySource, dense_graph, make_canonical, statistics
 
 
@@ -88,12 +89,12 @@ def test_training_resume_reproduces_updates_weights_exposure_and_validation(
     tmp_path, cpu_topology
 ):
     config = cpu_config(tmp_path)
-    loop.run_train(config, tmp_path / "straight", device="cpu")
-    loop.run_train(config, tmp_path / "resumed", device="cpu", stop_after=3)
+    runner.run_train(config, tmp_path / "straight", device="cpu")
+    runner.run_train(config, tmp_path / "resumed", device="cpu", stop_after=3)
     output = tmp_path / "resumed"
     with (output / "updates.jsonl").open("a") as handle:
         handle.write('{"update":4,"uncommitted":true}\n{"update":')
-    loop.run_train(config, output, device="cpu", resume=output / "last.pt")
+    runner.run_train(config, output, device="cpu", resume=output / "last.pt")
     a = load_checkpoint(tmp_path / "straight/last.pt", training=True)
     b = load_checkpoint(output / "last.pt", training=True)
     for key, value in a["model"].items():
@@ -121,7 +122,7 @@ def test_training_resume_reproduces_updates_weights_exposure_and_validation(
         == best["update"]
     )
     with pytest.raises(ValueError, match="Resume requires"):
-        loop.run_train(
+        runner.run_train(
             replace(config, accumulation_steps=2),
             output,
             device="cpu",
@@ -134,16 +135,16 @@ def test_interrupted_validation_is_retried_before_next_update(
 ):
     config = cpu_config(tmp_path)
     output = tmp_path / "run"
-    original = loop.record_validation
+    original = runner.record_validation
 
     def interrupted(*args):
         if args[6] == 3:
             raise RuntimeError("injected validation interruption")
         return original(*args)
 
-    monkeypatch.setattr(loop, "record_validation", interrupted)
+    monkeypatch.setattr(runner, "record_validation", interrupted)
     with pytest.raises(RuntimeError, match="injected"):
-        loop.run_train(config, output, device="cpu")
+        runner.run_train(config, output, device="cpu")
     assert load_checkpoint(output / "last.pt")["completed_update"] == 3
     seen = []
 
@@ -151,8 +152,8 @@ def test_interrupted_validation_is_retried_before_next_update(
         seen.append(args[6])
         return original(*args)
 
-    monkeypatch.setattr(loop, "record_validation", observe)
-    loop.run_train(config, output, device="cpu", resume=output / "last.pt")
+    monkeypatch.setattr(runner, "record_validation", observe)
+    runner.run_train(config, output, device="cpu", resume=output / "last.pt")
     assert seen == [3, 6]
 
 
@@ -194,13 +195,13 @@ def test_weights_only_rejected_for_resume_and_artifact_commit(tmp_path):
 def test_schedule_and_accumulation_draw_contract(monkeypatch):
     config = TrainConfig(data_root="unused", normalization_path="unused")
     peak = 0.001 * (3 / 32) ** 0.5
-    assert loop.learning_rate(config, 0, 3) == pytest.approx(peak / 5000)
-    assert loop.learning_rate(config, 4999, 3) == pytest.approx(peak)
-    assert loop.learning_rate(config, 120000, 3) == pytest.approx(peak * 0.1)
+    assert step.learning_rate(config, 0, 3) == pytest.approx(peak / 5000)
+    assert step.learning_rate(config, 4999, 3) == pytest.approx(peak)
+    assert step.learning_rate(config, 120000, 3) == pytest.approx(peak * 0.1)
     monkeypatch.setattr(distributed, "world_size", lambda: 3)
     for rank in range(3):
         monkeypatch.setattr(distributed, "rank", lambda: rank)
-        assert [distributed.sample_draw(7, 2, a) for a in range(2)] == [
+        assert [step.sample_draw(7, 2, a) for a in range(2)] == [
             42 + rank,
             45 + rank,
         ]
@@ -224,7 +225,17 @@ def test_configuration_is_explicit_and_paths_belong_to_yaml(tmp_path):
 
 
 def test_directory_lock_excludes_second_writer(tmp_path):
-    with distributed.run_lock(tmp_path):
+    with directory_lock(tmp_path):
         with pytest.raises(RuntimeError, match="already in use"):
-            with distributed.run_lock(tmp_path):
+            with directory_lock(tmp_path):
                 pass
+    with directory_lock(tmp_path):
+        assert not list(tmp_path.iterdir())
+
+
+def test_directory_lock_releases_after_body_error(tmp_path):
+    with pytest.raises(RuntimeError, match="injected local failure"):
+        with directory_lock(tmp_path):
+            raise RuntimeError("injected local failure")
+    with directory_lock(tmp_path):
+        assert not list(tmp_path.iterdir())
