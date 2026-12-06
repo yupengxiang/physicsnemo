@@ -23,7 +23,8 @@ def main(argv=None):
     from torch_geometric.data import Data
 
     from ..models.gns import ModelSpec, build_model
-    from ..runtime.artifacts import provenance, write_json
+    from ..runtime.files import write_json
+    from ..runtime.provenance import provenance
 
     device = "cuda:0" if args.gpu is not None else "cpu"
     torch.set_num_threads(2)

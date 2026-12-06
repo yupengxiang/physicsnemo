@@ -8,42 +8,25 @@ import time
 from pathlib import Path
 from statistics import median
 
-import torch
-
+from .. import TASK_ROOT
 from ..config import TrainConfig, load_config
-from ..data.source import HVISource
-from ..models.gns import ModelSpec, build_model
-from ..runtime import distributed
-from ..runtime.artifacts import provenance, write_json
-from ..runtime.checkpoint import load_checkpoint
-from ..runtime.device import (
-    configure_device,
-    seed_everything,
-    synchronize,
-    wait_for_idle_gpus,
-)
-from ..task import HVI3DTask
-from ..training.loop import make_optimizer, train_update
+from ..runtime.device import wait_for_idle_gpus
 
 
 def run(args):
-    if "LOCAL_RANK" not in os.environ:
-        devices = wait_for_idle_gpus(args.gpus)
-        env = os.environ.copy()
-        env["CUDA_VISIBLE_DEVICES"] = ",".join(device["uuid"] for device in devices)
-        env.setdefault("OMP_NUM_THREADS", "4")
-        env.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
-        command = [
-            sys.executable,
-            "-m",
-            "torch.distributed.run",
-            "--standalone",
-            f"--nproc_per_node={len(devices)}",
-            "--module",
-            "lagrangian_baselines.hvi3d.diagnostics",
-            *sys.argv[1:],
-        ]
-        return subprocess.run(command, env=env, check=False).returncode  # noqa: S603
+    """Measure updates inside the selected torchrun worker."""
+    import torch
+
+    from ..checkpoint import load_checkpoint
+    from ..data.hdf5 import HVISource
+    from ..models.gns import ModelSpec, build_model
+    from ..runtime import distributed
+    from ..runtime.device import configure_device, seed_everything, synchronize
+    from ..runtime.files import write_json
+    from ..runtime.provenance import provenance
+    from ..task import HVI3DTask
+    from ..training.step import make_optimizer, train_update
+
     config = load_config(TrainConfig, args.config)
     device = torch.device(f"cuda:{os.environ['LOCAL_RANK']}")
     owned = distributed.initialize(device)
@@ -131,10 +114,10 @@ def run(args):
 def main(argv=None):
     import argparse
 
-    from ..config import ROOT
-
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=ROOT / "configs/gns_train.yaml")
+    parser.add_argument(
+        "--config", type=Path, default=TASK_ROOT / "configs/gns_train.yaml"
+    )
     parser.add_argument("--checkpoint", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--gpus", nargs="+", required=True)
@@ -144,7 +127,26 @@ def main(argv=None):
     parser.add_argument("--warmup", type=int, default=3)
     parser.add_argument("--iterations", type=int, default=20)
     parser.add_argument("--profile", action="store_true")
-    args = parser.parse_args(argv)
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    args = parser.parse_args(arguments)
     if args.warmup < 0 or args.iterations < 1:
         parser.error("warmup must be nonnegative; iterations must be positive")
-    return run(args)
+    if "LOCAL_RANK" in os.environ:
+        return run(args)
+    devices = wait_for_idle_gpus(args.gpus)
+    env = os.environ.copy()
+    env["CUDA_VISIBLE_DEVICES"] = ",".join(device["uuid"] for device in devices)
+    env.setdefault("OMP_NUM_THREADS", "4")
+    env.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
+    command = [
+        sys.executable,
+        "-m",
+        "torch.distributed.run",
+        "--standalone",
+        f"--nproc_per_node={len(devices)}",
+        "--module",
+        "lagrangian_baselines.hvi3d.diagnostics",
+        "benchmark",
+        *arguments,
+    ]
+    return subprocess.run(command, env=env, check=False).returncode  # noqa: S603

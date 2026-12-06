@@ -12,8 +12,8 @@ from lagrangian_baselines.hvi3d.evaluation.metrics import (
     aggregate_cases,
     summarize_case,
 )
+from lagrangian_baselines.hvi3d.schema import FIELD_WIDTHS
 from lagrangian_baselines.hvi3d.task import (
-    FIELD_WIDTHS,
     HVI3DTask,
     loss_from_outputs,
 )

@@ -103,21 +103,36 @@ def test_dense_coincident_no_cap_and_empty():
 @pytest.mark.parametrize(
     "radius,boundary", [(1.0, [1, 0, 0]), (math.sqrt(2), [1, 1, 0])]
 )
-def test_fp64_boundary_uses_cpu_oracle(radius, boundary):
+def test_fp64_boundary_uses_cpu_oracle(radius, boundary, monkeypatch):
     points = np.array([[0, 0, 0], boundary, [0, 0, 0], [3, 3, 3]], dtype=np.float64)
     dst, src = np.indices((len(points), len(points))).reshape(2, -1)
     delta = points[dst] - points[src]
     keep = np.einsum("ij,ij->i", delta, delta) < radius * radius
-    stats = {}
+    boundary_count = []
+    original = radius_module._strict_candidate_mask
+
+    def observe_cpu_boundary(points, src, dst, radius):
+        boundary_count.append(len(src))
+        return original(points, src, dst, radius)
+
+    monkeypatch.setattr(radius_module, "_strict_candidate_mask", observe_cpu_boundary)
     actual = radius_module.gpu_strict_candidate_edges(
         torch.tensor(points, device="cuda"),
         torch.tensor(src, device="cuda"),
         torch.tensor(dst, device="cuda"),
         radius,
-        statistics=stats,
     )
     np.testing.assert_array_equal(actual.cpu(), np.stack((src[keep], dst[keep])))
-    assert stats["ambiguous_edges"] > 0
+    assert sum(boundary_count) > 0
+
+
+def test_cpu_strict_mask_keeps_only_interior_edges():
+    points = np.zeros((4, 3), dtype=np.float64)
+    points[:, 0] = [0, 1, np.nextafter(1.0, 0.0), np.nextafter(1.0, 2.0)]
+    keep = radius_module._strict_candidate_mask(
+        points, np.zeros(4, dtype=np.int64), np.arange(4), 1.0
+    )
+    np.testing.assert_array_equal(keep, [True, False, True, False])
 
 
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=CUDA)])

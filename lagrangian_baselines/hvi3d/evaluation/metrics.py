@@ -10,7 +10,7 @@ from statistics import fmean
 
 import numpy as np
 
-from ..task import FIELD_NAMES, FIELD_WIDTHS
+from ..schema import FIELD_NAMES, FIELD_WIDTHS
 
 METRIC_PROTOCOL = "hvi3d_seven_field_case_macro_v1"
 TOLERANCES = dict(zip(FIELD_NAMES, (0.045, 0.1, 0.045, 0.3, 0.3, 0.15, 0.035)))

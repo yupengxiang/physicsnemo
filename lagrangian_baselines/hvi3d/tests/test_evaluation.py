@@ -1,20 +1,24 @@
 """Exact requested-set reporting, worker failures, and resumable paired exports."""
 
 import json
+import subprocess
+import sys
 import weakref
 from dataclasses import asdict
 from pathlib import Path
 
+import h5py
 import pytest
 import torch
 
+from ..checkpoint import atomic_save, weights_payload
 from ..config import EvalConfig
-from ..data.source import HVISource
-from ..evaluation import results, rollout, runner
+from ..data.hdf5 import HVISource
+from ..data.splits import select_evaluation_cases
+from ..evaluation import results, rollout, runner, worker
 from ..evaluation.metrics import FrameMetrics, summarize_case
 from ..models.gns import ModelSpec, build_model
 from ..runtime import device as runtime_device
-from ..runtime.checkpoint import atomic_save, weights_payload
 from ..task import HVI3DTask
 from .helpers import make_canonical, statistics
 
@@ -60,6 +64,12 @@ def fake_workers(monkeypatch, exit_code=0):
 
     class Worker:
         def __init__(self, command, env, **kwargs):
+            assert command[:3] == [
+                sys.executable,
+                "-m",
+                "lagrangian_baselines.hvi3d.evaluation.worker",
+            ]
+            assert command[-2] == "--job"
             self.job = json.loads(Path(command[-1]).read_text())
             jobs.append(self.job)
             if not exit_code:
@@ -170,7 +180,16 @@ def test_summary_uses_exact_requested_cases_and_archives_failure(tmp_path):
     results.commit_case(tmp_path / "test", report_for("trajectory_000002"), identity)
     summary = results.summarize_split(tmp_path, "test", [case], identity)
     assert summary["overall"]["n_cases"] == 1 and not (output / "failure.json").exists()
+    assert "benchmark_eligible" not in summary
     assert len(list((output / "_history").glob("failure.*.json"))) == 1
+    metrics_path = output / "metrics.json"
+    saved = json.loads(metrics_path.read_text())
+    assert "complete" not in saved
+    saved["complete"] = True  # Previously committed reports remain readable.
+    metrics_path.write_text(json.dumps(saved))
+    assert results.completed_case(tmp_path / "test", case, identity) == report_for(case)
+    with pytest.raises(FileExistsError, match="identity"):
+        results.completed_case(tmp_path / "test", case, {"rollout_steps": 1})
     progress = results.summarize_experiment(
         tmp_path,
         {"test": summary},
@@ -186,6 +205,7 @@ def test_summary_uses_exact_requested_cases_and_archives_failure(tmp_path):
         tmp_path, "test", [case, "trajectory_000003"], identity
     )
     assert missing["overall"] is None
+    assert "benchmark_eligible" not in missing
 
 
 def test_metrics_only_avoids_ids_and_export_scores_are_identical(tmp_path, monkeypatch):
@@ -194,8 +214,10 @@ def test_metrics_only_avoids_ids_and_export_scores_are_identical(tmp_path, monke
     identity = {"rollout_steps": 2, "weights": "fixed"}
     model = object()
     task = object()
+    predictions = []
 
     def predict(model, task, state, refs, gpu_refs, radius, config, device):
+        predictions.append(len(state))
         return state, {"nodes": len(state), "edges": len(state)}
 
     monkeypatch.setattr(rollout, "predict_frame", predict)
@@ -209,18 +231,35 @@ def test_metrics_only_avoids_ids_and_export_scores_are_identical(tmp_path, monke
         )
         assert not list((tmp_path / "metrics").rglob("*.h5"))
         source.particle_ids = original
-        b = rollout.run_case(
-            model,
-            task,
-            source,
-            key,
-            1.0,
-            config,
-            "cpu",
-            tmp_path / "export",
-            identity,
+        arguments = dict(
+            model=model,
+            task=task,
+            source=source,
+            case=key,
+            radius=1.0,
+            config=config,
+            device="cpu",
+            directory=tmp_path / "export",
+            identity=identity,
             export=True,
         )
+        b = rollout.run_case(**arguments)
+        case_dir = tmp_path / "export" / key
+        metrics_path = case_dir / "metrics.json"
+        metrics_path.unlink()
+        assert len(predictions) == 4
+        recovered = rollout.run_case(**arguments)
+        assert recovered == b and len(predictions) == 4
+        assert results.completed_case(tmp_path / "export", key, identity) == b
+
+        # A published pair without its report cannot satisfy the skip contract.
+        with h5py.File(case_dir / f"{key}.h5", "r+") as handle:
+            del handle[key].attrs["metrics"]
+        metrics_path.unlink()
+        recomputed = rollout.run_case(**arguments)
+        assert len(predictions) == 6
+        assert recomputed["per_frame_metrics"] == b["per_frame_metrics"]
+        assert recomputed["avg"] == b["avg"]
     assert a["avg"] == b["avg"] and a["per_frame_metrics"] == b["per_frame_metrics"]
     assert (
         results.completed_case(tmp_path / "metrics", key, identity, export=True) is None
@@ -238,11 +277,71 @@ def test_metrics_only_avoids_ids_and_export_scores_are_identical(tmp_path, monke
 def test_split_scope_rejects_unknown_or_empty_explicit_cases(tmp_path):
     config, keys, _ = fixture(tmp_path)
     with pytest.raises(ValueError, match="belong"):
-        runner.select_cases(config, "valid", [keys[0]])
+        select_evaluation_cases(
+            config.data_root, config.evaluation_index, "valid", [keys[0]]
+        )
     with pytest.raises(ValueError, match="nonempty"):
-        runner.select_cases(config, "test", [])
+        select_evaluation_cases(config.data_root, config.evaluation_index, "test", [])
+    with pytest.raises(ValueError, match="list"):
+        select_evaluation_cases(
+            config.data_root, config.evaluation_index, "test", {keys[0]: False}
+        )
     with pytest.raises(ValueError, match="frozen"):
-        runner.select_cases(config, "background")
+        select_evaluation_cases(config.data_root, config.evaluation_index, "background")
+
+
+def test_requested_cases_preserve_published_split_order(tmp_path):
+    root, keys, _, _ = make_canonical(tmp_path)
+    (root / "test.json").write_text(json.dumps(keys))
+    index, selected, fingerprint = select_evaluation_cases(
+        root, root / "dataset.h5", "test", list(reversed(keys))
+    )
+    assert index == root / "dataset.h5"
+    assert selected == keys
+    with HVISource(index) as source:
+        assert fingerprint == source.fingerprint()
+
+
+def test_extra_cases_are_sorted_extended_index_difference(tmp_path):
+    root, keys, _, _ = make_canonical(tmp_path)
+    extended_index = root / "extended.h5"
+    with h5py.File(extended_index, "w", track_order=True) as index:
+        for key in ("trajectory_000004", keys[0], "trajectory_000003"):
+            index.create_group(key)
+    index, selected, fingerprint = select_evaluation_cases(
+        root, extended_index, "extra"
+    )
+    assert index == extended_index
+    assert selected == ["trajectory_000003", "trajectory_000004"]
+    with HVISource(index) as source:
+        assert fingerprint == source.fingerprint()
+
+
+def test_background_accepts_explicit_legal_subset(tmp_path):
+    root, keys, _, _ = make_canonical(tmp_path)
+    _, selected, _ = select_evaluation_cases(
+        root, root / "dataset.h5", "background", [keys[-1]]
+    )
+    assert selected == [keys[-1]]
+
+
+def test_worker_module_entry_help_needs_only_standard_library():
+    result = subprocess.run(  # noqa: S603 -- fixed interpreter and internal module
+        [
+            sys.executable,
+            "-S",
+            "-m",
+            "lagrangian_baselines.hvi3d.evaluation.worker",
+            "--help",
+        ],
+        cwd=Path(__file__).resolve().parents[3],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    assert "--job" in result.stdout
+    assert "Internal assigned-case worker" in result.stdout
 
 
 @pytest.mark.parametrize("fatal", [False, True])
@@ -283,10 +382,10 @@ def test_worker_releases_failed_case_and_stops_on_programming_error(
     }
     if fatal:
         with pytest.raises(RuntimeError, match="injected case failure"):
-            runner.run_worker(job)
+            worker.run_worker(job)
         assert calls == keys[:1] and not cleanup
     else:
-        runner.run_worker(job)
+        worker.run_worker(job)
         assert calls == keys[:2] and len(cleanup) == 2
     failure = json.loads((output / "test" / keys[0] / "failure.json").read_text())
     assert failure.get("worker_fatal", False) is fatal

@@ -7,7 +7,8 @@ import numpy as np
 import torch
 
 from ..graph.radius import make_graph
-from ..task import FIELD_SPECS, MASS_REFERENCE, NORMALIZATION_SCHEMA
+from ..schema import FIELD_SPECS
+from ..task import MASS_REFERENCE, NORMALIZATION_SCHEMA
 
 
 def statistics():

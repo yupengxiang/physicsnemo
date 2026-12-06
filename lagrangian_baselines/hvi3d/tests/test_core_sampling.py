@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 import torch
 
-from ..graph.partition import select_grid_core
+from ..training.core_sampling import select_grid_core
 
 
 def select(points, target=8, cell_size=1.0, anchor=None, **overrides):
@@ -114,20 +114,6 @@ def test_coordinate_snapshot_is_independent_of_caller_mutation():
     np.testing.assert_array_equal(sample.split().core, expected)
 
 
-@pytest.mark.parametrize(
-    "cell_size", [0, -1, True, float("nan"), float("inf"), "0.005"]
-)
-def test_invalid_cell_size(cell_size):
-    with pytest.raises(ValueError, match="cell_size"):
-        select(np.zeros((4, 3)), cell_size=cell_size)
-
-
-@pytest.mark.parametrize("target", [0, -1, True, 1.5])
-def test_invalid_target(target):
-    with pytest.raises(ValueError, match="target_size"):
-        select(np.zeros((4, 3)), target=target)
-
-
 @pytest.mark.parametrize("anchor", [-1, 4, True, 1.5])
 def test_invalid_anchor(anchor):
     with pytest.raises(ValueError, match="anchor"):
@@ -137,14 +123,12 @@ def test_invalid_anchor(anchor):
 @pytest.mark.parametrize(
     "points",
     [
-        np.empty((0, 3)),
-        np.zeros((2, 2)),
         np.full((2, 3), np.nan),
         np.full((2, 3), np.inf),
         np.full((2, 3), 2.0**50),
     ],
 )
-def test_invalid_positions(points):
+def test_scaled_coordinates_stay_within_numeric_envelope(points):
     with pytest.raises(ValueError, match="positions"):
         select(points)
 

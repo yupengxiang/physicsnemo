@@ -8,7 +8,8 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-from .config import ROOT, EvalConfig, TrainConfig, load_config, validate
+from . import TASK_ROOT
+from .config import EvalConfig, TrainConfig, load_config, validate
 
 
 def main(argv=None):
@@ -21,9 +22,9 @@ def main(argv=None):
         command.add_argument(
             "--config",
             type=Path,
-            default=ROOT
+            default=TASK_ROOT
             / "configs"
-            / ("gns_train.yaml" if name == "train" else "gns_inference.yaml"),
+            / ("gns_train.yaml" if name == "train" else "gns_eval.yaml"),
         )
         command.add_argument("--output-dir", type=Path, required=True)
         command.add_argument(
@@ -56,7 +57,7 @@ def main(argv=None):
     os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
     os.environ.setdefault("OMP_NUM_THREADS", "4")
     if args.command == "train" and "LOCAL_RANK" in os.environ:
-        from .training.loop import run_train
+        from .training.runner import run_train
 
         run_train(
             config,

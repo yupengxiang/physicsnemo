@@ -8,8 +8,8 @@ import torch
 
 from ..graph.radius import build_radius_graph, edge_features
 from ..models.gns import predict_full_graph
-from ..runtime.artifacts import write_json
 from ..runtime.device import autocast, check_cpu_budget, memory_peaks, synchronize
+from ..runtime.files import write_json
 from .export import PredictionExport
 from .metrics import FrameMetrics, summarize_case
 from .results import commit_case
@@ -63,7 +63,7 @@ def run_case(
     export=False,
     progress_path=None,
 ):
-    from ..data.source import InvalidCaseData
+    from ..data.hdf5 import InvalidCaseData
 
     if source.n_frames(case) < config.rollout_steps + 1:
         raise InvalidCaseData("Insufficient source frames for requested rollout")
@@ -127,6 +127,6 @@ def run_case(
                 "num_particles": len(state),
             }
             if writer is not None:
-                writer.finish(metrics=report)
+                writer.finish(report)
     commit_case(directory, report, identity)
     return report

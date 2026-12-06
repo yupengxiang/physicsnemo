@@ -20,7 +20,7 @@ def main(argv=None):
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    from ..task import FIELD_NAMES
+    from ..schema import FIELD_NAMES
 
     config = json.loads((args.run / "configuration.json").read_text())
     updates = [

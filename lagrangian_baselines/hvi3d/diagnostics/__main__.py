@@ -5,7 +5,7 @@ import importlib
 import sys
 
 COMMANDS = {
-    "benchmark": "benchmark",
+    "benchmark": "benchmark_training",
     "plot-training": "plot_training",
     "check-env": "check_env",
     "check-h5": "check_h5",
