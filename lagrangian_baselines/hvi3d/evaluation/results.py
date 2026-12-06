@@ -16,8 +16,6 @@ def completed_case(directory, case_key, identity, export=False):
     saved = json.loads(path.read_text())
     if saved["identity"] != identity:
         raise FileExistsError(f"Metric identity mismatch: {path}")
-    if not saved["complete"]:
-        return None
     if export:
         from .export import trajectory_complete
 
@@ -33,7 +31,6 @@ def commit_case(directory, report, identity):
         {
             "protocol": METRIC_PROTOCOL,
             "identity": identity,
-            "complete": True,
             "case": report,
         },
     )
@@ -70,7 +67,6 @@ def summarize_split(
         "metric_protocol": METRIC_PROTOCOL,
         "identity": identity,
         "complete_split": complete,
-        "benchmark_eligible": split == "test",
         "status": "complete" if complete else "failed",
         "requested_cases": cases,
         "cases": reports,

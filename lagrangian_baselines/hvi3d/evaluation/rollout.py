@@ -127,6 +127,6 @@ def run_case(
                 "num_particles": len(state),
             }
             if writer is not None:
-                writer.finish(metrics=report)
+                writer.finish(report)
     commit_case(directory, report, identity)
     return report

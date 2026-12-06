@@ -180,7 +180,16 @@ def test_summary_uses_exact_requested_cases_and_archives_failure(tmp_path):
     results.commit_case(tmp_path / "test", report_for("trajectory_000002"), identity)
     summary = results.summarize_split(tmp_path, "test", [case], identity)
     assert summary["overall"]["n_cases"] == 1 and not (output / "failure.json").exists()
+    assert "benchmark_eligible" not in summary
     assert len(list((output / "_history").glob("failure.*.json"))) == 1
+    metrics_path = output / "metrics.json"
+    saved = json.loads(metrics_path.read_text())
+    assert "complete" not in saved
+    saved["complete"] = True  # Previously committed reports remain readable.
+    metrics_path.write_text(json.dumps(saved))
+    assert results.completed_case(tmp_path / "test", case, identity) == report_for(case)
+    with pytest.raises(FileExistsError, match="identity"):
+        results.completed_case(tmp_path / "test", case, {"rollout_steps": 1})
     progress = results.summarize_experiment(
         tmp_path,
         {"test": summary},
@@ -196,6 +205,7 @@ def test_summary_uses_exact_requested_cases_and_archives_failure(tmp_path):
         tmp_path, "test", [case, "trajectory_000003"], identity
     )
     assert missing["overall"] is None
+    assert "benchmark_eligible" not in missing
 
 
 def test_metrics_only_avoids_ids_and_export_scores_are_identical(tmp_path, monkeypatch):
@@ -204,8 +214,10 @@ def test_metrics_only_avoids_ids_and_export_scores_are_identical(tmp_path, monke
     identity = {"rollout_steps": 2, "weights": "fixed"}
     model = object()
     task = object()
+    predictions = []
 
     def predict(model, task, state, refs, gpu_refs, radius, config, device):
+        predictions.append(len(state))
         return state, {"nodes": len(state), "edges": len(state)}
 
     monkeypatch.setattr(rollout, "predict_frame", predict)
@@ -219,18 +231,35 @@ def test_metrics_only_avoids_ids_and_export_scores_are_identical(tmp_path, monke
         )
         assert not list((tmp_path / "metrics").rglob("*.h5"))
         source.particle_ids = original
-        b = rollout.run_case(
-            model,
-            task,
-            source,
-            key,
-            1.0,
-            config,
-            "cpu",
-            tmp_path / "export",
-            identity,
+        arguments = dict(
+            model=model,
+            task=task,
+            source=source,
+            case=key,
+            radius=1.0,
+            config=config,
+            device="cpu",
+            directory=tmp_path / "export",
+            identity=identity,
             export=True,
         )
+        b = rollout.run_case(**arguments)
+        case_dir = tmp_path / "export" / key
+        metrics_path = case_dir / "metrics.json"
+        metrics_path.unlink()
+        assert len(predictions) == 4
+        recovered = rollout.run_case(**arguments)
+        assert recovered == b and len(predictions) == 4
+        assert results.completed_case(tmp_path / "export", key, identity) == b
+
+        # A published pair without its report cannot satisfy the skip contract.
+        with h5py.File(case_dir / f"{key}.h5", "r+") as handle:
+            del handle[key].attrs["metrics"]
+        metrics_path.unlink()
+        recomputed = rollout.run_case(**arguments)
+        assert len(predictions) == 6
+        assert recomputed["per_frame_metrics"] == b["per_frame_metrics"]
+        assert recomputed["avg"] == b["avg"]
     assert a["avg"] == b["avg"] and a["per_frame_metrics"] == b["per_frame_metrics"]
     assert (
         results.completed_case(tmp_path / "metrics", key, identity, export=True) is None
@@ -253,6 +282,10 @@ def test_split_scope_rejects_unknown_or_empty_explicit_cases(tmp_path):
         )
     with pytest.raises(ValueError, match="nonempty"):
         select_evaluation_cases(config.data_root, config.evaluation_index, "test", [])
+    with pytest.raises(ValueError, match="list"):
+        select_evaluation_cases(
+            config.data_root, config.evaluation_index, "test", {keys[0]: False}
+        )
     with pytest.raises(ValueError, match="frozen"):
         select_evaluation_cases(config.data_root, config.evaluation_index, "background")
 

@@ -15,16 +15,9 @@ from pathlib import Path
 
 import h5py
 import numpy as np
-import torch
 
-from ..schema import FIELD_SPECS, STATE_WIDTH
+from ..schema import FIELD_SPECS
 from .metrics import METRIC_PROTOCOL
-
-
-def _numpy(value):
-    if isinstance(value, torch.Tensor):
-        value = value.detach().cpu().numpy()
-    return np.asarray(value)
 
 
 def _json(value):
@@ -107,12 +100,16 @@ class PredictionExport:
     Usage::
 
         with PredictionExport(directory, key, identity=run_identity, times=times,
-                              references=refs, particle_ids=ids) as output:
+                              references=refs, particle_ids=ids,
+                              case_name=name) as output:
             if not output.skip:
                 for frame, physical_state in predicted_frames:
                     output.write_frame(frame, physical_state)
-                output.finish(metrics=case_metrics)
+                output.finish(case_metrics)
 
+    Metadata comes from HVISource; predicted states are finite FP32 CPU tensors
+    from the task's physical advance. Their physical validation belongs to those
+    producers. The writer owns frame order and completed artifact publication.
     The identity must include checkpoint/config/data identities chosen by the
     caller. A completed different identity raises FileExistsError. Missing or
     incomplete results are rewritten. The caller owns serialization of writers
@@ -128,14 +125,12 @@ class PredictionExport:
         times,
         references,
         particle_ids,
-        case_name=None,
-        chunk_size=65536,
+        case_name,
     ):
         self.file = None
         self.datasets = []
         self.next_frame = 1
         self.skip = False
-        self.finished = False
         self.metrics = None
         if (
             not isinstance(case_key, str)
@@ -146,57 +141,14 @@ class PredictionExport:
             raise ValueError("case_key must be a single safe file/group name")
         if not isinstance(identity, Mapping) or not identity:
             raise ValueError("A nonempty export identity is required")
-        if (
-            isinstance(chunk_size, bool)
-            or not isinstance(chunk_size, int)
-            or chunk_size < 1
-        ):
-            raise ValueError("chunk_size must be a positive integer")
         self.identity_json = _json(dict(identity))
         self.identity_sha256 = hashlib.sha256(self.identity_json.encode()).hexdigest()
-        self.case_key, self.case_name = case_key, case_name or case_key
-        self.source_times = np.asarray(times, dtype=np.float64).reshape(-1)
-        if (
-            self.source_times.size < 2
-            or not np.isfinite(self.source_times).all()
-            or np.any(np.diff(self.source_times) <= 0)
-        ):
-            raise ValueError(
-                "Export requires finite strictly increasing physical timestamps"
-            )
+        self.case_key, self.case_name = case_key, case_name
+        self.source_times = times
         self.times = self.source_times[1:]
-        ids = _numpy(particle_ids).reshape(-1)
-        if (
-            ids.size < 1
-            or ids.dtype.kind not in "iu"
-            or int(ids.min()) < -(2**63)
-            or int(ids.max()) >= 2**63
-        ):
-            raise ValueError("particle_ids must be nonempty int64-compatible integers")
-        self.ids = ids.astype(np.int64)
-        if np.unique(self.ids).size != self.ids.size:
-            raise ValueError("particle_ids must be unique")
+        self.ids = particle_ids
         self.num_particles = self.ids.size
-        self.references = {}
-        for name in ("object", "mass_initial", "density_initial"):
-            values = _numpy(references[name])
-            if (
-                values.shape not in ((self.num_particles,), (self.num_particles, 1))
-                or not np.isfinite(values).all()
-            ):
-                raise ValueError(f"Invalid reference {name}")
-            values = values.reshape(self.num_particles, 1)
-            if name == "object":
-                if not np.isin(values, (0, 1)).all():
-                    raise ValueError("Object IDs must be 0 or 1")
-                values = values.astype(np.int64)
-            else:
-                values = values.astype(np.float32)
-                if not np.isfinite(values).all() or np.any(values <= 0):
-                    raise ValueError(
-                        f"Reference {name} must be finite and positive in FP32"
-                    )
-            self.references[name] = values
+        self.references = {name: value.numpy() for name, value in references.items()}
         directory = Path(output_dir)
         directory.mkdir(parents=True, exist_ok=True)
         self.path = directory / f"{case_key}.h5"
@@ -243,7 +195,7 @@ class PredictionExport:
                         name,
                         shape=(len(self.times), self.num_particles, width),
                         dtype="f4",
-                        chunks=(1, min(chunk_size, self.num_particles), width),
+                        chunks=(1, min(65536, self.num_particles), width),
                     )
                 )
         except BaseException:
@@ -251,8 +203,6 @@ class PredictionExport:
             raise
 
     def _completed_match(self):
-        if not self.path.is_file():
-            return False
         try:
             with h5py.File(self.path, "r") as existing:
                 if self.case_key not in existing:
@@ -291,12 +241,8 @@ class PredictionExport:
                 for name, values in self.references.items():
                     if not np.array_equal(group[f"reference/{name}"][:], values):
                         return False
-                metrics = (
-                    json.loads(group.attrs["metrics"])
-                    if "metrics" in group.attrs
-                    else None
-                )
-                if metrics is not None and not isinstance(metrics, dict):
+                metrics = json.loads(group.attrs["metrics"])
+                if not isinstance(metrics, dict):
                     return False
             sidecar = ET.parse(self.xmf_path).getroot()  # noqa: S314 -- this task's own generated sidecar
             info = sidecar.find("./Domain/Information[@Name='identity_sha256']")
@@ -304,47 +250,28 @@ class PredictionExport:
             if matches:
                 self.metrics = metrics
             return matches
-        except FileExistsError:
-            raise
-        except (OSError, KeyError, ValueError, ET.ParseError):
+        except (FileNotFoundError, KeyError, ValueError, ET.ParseError):
             return False
 
     def write_frame(self, frame, state):
         if self.skip or self.file is None:
             raise RuntimeError("Cannot write to a skipped or closed export")
-        if (
-            isinstance(frame, bool)
-            or not isinstance(frame, (int, np.integer))
-            or frame != self.next_frame
-            or frame > len(self.times)
-        ):
+        if frame != self.next_frame or frame > len(self.times):
             raise ValueError(
                 f"Expected prediction frame {self.next_frame}, got {frame}"
             )
-        values = _numpy(state).astype(np.float32, copy=False)
-        if (
-            values.shape != (self.num_particles, STATE_WIDTH)
-            or not np.isfinite(values).all()
-        ):
-            raise ValueError("Export requires a finite physical [N, 16] state in FP32")
-        if np.any((values[:, -1] < 0) | (values[:, -1] > 1)):
-            raise ValueError("Exported damage must lie in [0, 1]")
+        values = state.numpy()
         offset = 0
         for dataset, (_, _, width) in zip(self.datasets, FIELD_SPECS):
             dataset[frame - 1] = values[:, offset : offset + width]
             offset += width
         self.next_frame += 1
 
-    def finish(self, metrics=None):
-        if self.skip or self.finished:
-            return self.path
+    def finish(self, report):
         if self.file is None or self.next_frame != len(self.source_times):
             raise ValueError("Cannot publish an incomplete prediction trajectory")
-        if metrics is not None:
-            if not isinstance(metrics, dict):
-                raise ValueError("Export metrics must be a case report dictionary")
-            self.group.attrs["metrics"] = _json(metrics)
-            self.metrics = metrics
+        self.group.attrs["metrics"] = _json(report)
+        self.metrics = report
         self.partial_xmf_path.write_bytes(
             _xdmf(
                 self.path,
@@ -362,7 +289,6 @@ class PredictionExport:
         _fsync(self.partial_xmf_path)
         os.replace(self.partial_path, self.path)
         os.replace(self.partial_xmf_path, self.xmf_path)
-        self.finished = True
         return self.path
 
     def close(self):
@@ -391,7 +317,5 @@ def trajectory_complete(directory, case_key, identity):
         sidecar = ET.parse(directory / f"{case_key}.xmf").getroot()  # noqa: S314 -- own generated artifact
         info = sidecar.find("./Domain/Information[@Name='identity_sha256']")
         return info is not None and info.get("Value") == expected
-    except FileExistsError:
-        raise
-    except (OSError, KeyError, ET.ParseError):
+    except (FileNotFoundError, KeyError, ET.ParseError):
         return False
