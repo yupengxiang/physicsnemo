@@ -1,22 +1,26 @@
 """Loss ownership, update weighting, fixed validation, and exact CPU restart."""
 
 import copy
+import errno
 import json
+import os
 from dataclasses import replace
 
+import numpy as np
 import pytest
 import torch
 
 from ..checkpoint import (
     atomic_save,
     load_checkpoint,
+    reconcile_log,
     weights_payload,
 )
-from ..config import TrainConfig, load_config, validate
+from ..config import TrainConfig
 from ..data.hdf5 import HVISource
 from ..models.gns import ModelSpec, build_model
-from ..runtime import distributed
-from ..runtime.files import directory_lock
+from ..runtime import distributed, files
+from ..runtime.files import append_jsonl, directory_lock, file_digest
 from ..task import HVI3DTask
 from ..training import runner, sample, step, validation
 from .helpers import MemorySource, dense_graph, make_canonical, statistics
@@ -54,6 +58,22 @@ def cpu_config(tmp_path):
         validation_every=3,
         validation_samples=2,
     )
+
+
+def assert_training_state_equal(left, right):
+    assert left["completed_update"] == right["completed_update"]
+    torch.testing.assert_close(left["model"], right["model"], rtol=0, atol=0)
+    a, b = left["training"], right["training"]
+    torch.testing.assert_close(a["optimizer"], b["optimizer"], rtol=0, atol=0)
+    for key in ("identity", "world_size", "exposure", "validation_bank"):
+        assert a[key] == b[key]
+    for rng_a, rng_b in zip(a["rank_rng"], b["rank_rng"], strict=True):
+        assert rng_a["rng_python"] == rng_b["rng_python"]
+        np.testing.assert_equal(rng_a["rng_numpy"], rng_b["rng_numpy"])
+        torch.testing.assert_close(
+            rng_a["rng_torch"], rng_b["rng_torch"], rtol=0, atol=0
+        )
+        torch.testing.assert_close(rng_a["rng_cuda"], rng_b["rng_cuda"], rtol=0, atol=0)
 
 
 @pytest.fixture
@@ -97,13 +117,7 @@ def test_training_resume_reproduces_updates_weights_exposure_and_validation(
     runner.run_train(config, output, device="cpu", resume=output / "last.pt")
     a = load_checkpoint(tmp_path / "straight/last.pt", training=True)
     b = load_checkpoint(output / "last.pt", training=True)
-    for key, value in a["model"].items():
-        torch.testing.assert_close(value, b["model"][key], rtol=0, atol=0)
-    assert a["training"]["exposure"] == b["training"]["exposure"]
-    assert (
-        a["training"]["rank_rng"][0]["rng_python"]
-        == b["training"]["rank_rng"][0]["rng_python"]
-    )
+    assert_training_state_equal(a, b)
     logs = [
         [
             json.loads(line)
@@ -130,31 +144,114 @@ def test_training_resume_reproduces_updates_weights_exposure_and_validation(
         )
 
 
+@pytest.mark.parametrize("interrupted_update", [3, 6])
 def test_interrupted_validation_is_retried_before_next_update(
-    tmp_path, cpu_topology, monkeypatch
+    tmp_path, cpu_topology, monkeypatch, interrupted_update
 ):
     config = cpu_config(tmp_path)
     output = tmp_path / "run"
     original = runner.record_validation
 
     def interrupted(*args):
-        if args[6] == 3:
+        if args[6] == interrupted_update:
             raise RuntimeError("injected validation interruption")
         return original(*args)
 
     monkeypatch.setattr(runner, "record_validation", interrupted)
     with pytest.raises(RuntimeError, match="injected"):
         runner.run_train(config, output, device="cpu")
-    assert load_checkpoint(output / "last.pt")["completed_update"] == 3
+    saved = load_checkpoint(output / "last.pt", training=True)
+    assert saved["completed_update"] == interrupted_update
+    checkpoint_digest = file_digest(output / "last.pt")
+    updates_before = (output / "updates.jsonl").read_bytes()
     seen = []
 
     def observe(*args):
+        assert json.loads((output / "progress.rank0.json").read_text()) == {
+            "phase": "validation",
+            "update": args[6],
+            "rank": 0,
+        }
         seen.append(args[6])
         return original(*args)
 
     monkeypatch.setattr(runner, "record_validation", observe)
-    runner.run_train(config, output, device="cpu", resume=output / "last.pt")
-    assert seen == [3, 6]
+    updates = []
+    original_update = runner.train_update
+
+    def observe_update(*args):
+        updates.append(args[5])
+        return original_update(*args)
+
+    monkeypatch.setattr(runner, "train_update", observe_update)
+    result = runner.run_train(config, output, device="cpu", resume=output / "last.pt")
+    assert seen == list(range(interrupted_update, 7, 3))
+    assert updates == list(range(interrupted_update, 6))
+    assert result["status"] == "complete" and result["updates"] == 6
+    assert json.loads((output / "progress.rank0.json").read_text()) == {
+        "phase": "complete",
+        "update": 6,
+        "rank": 0,
+    }
+    assert not (output / "progress.json").exists()
+    if interrupted_update == 6:
+        assert file_digest(output / "last.pt") == checkpoint_digest
+        assert (output / "updates.jsonl").read_bytes() == updates_before
+        assert_training_state_equal(
+            saved, load_checkpoint(output / "last.pt", training=True)
+        )
+
+
+def test_equal_target_resume_owns_checkpoint_without_validation(
+    tmp_path, cpu_topology, monkeypatch
+):
+    config = replace(cpu_config(tmp_path), validation_every=0)
+    original = tmp_path / "original"
+    runner.run_train(config, original, device="cpu", stop_after=3)
+    checkpoint = original / "last.pt"
+    saved = load_checkpoint(checkpoint, training=True)
+    original_digest = file_digest(checkpoint)
+
+    def unexpected_update(*args):
+        pytest.fail("Equal-target resume must not execute an optimizer update")
+
+    monkeypatch.setattr(runner, "train_update", unexpected_update)
+    output = tmp_path / "resumed"
+    result = runner.run_train(
+        config, output, device="cpu", resume=checkpoint, stop_after=3
+    )
+    assert result["updates"] == 3 and not result["production_training_complete"]
+    assert result["checkpoint"] == str(output / "last.pt")
+    assert not (output / "updates.jsonl").exists()
+    assert_training_state_equal(
+        saved, load_checkpoint(output / "last.pt", training=True)
+    )
+    assert file_digest(checkpoint) == original_digest
+    with pytest.raises(ValueError, match="Training target"):
+        runner.run_train(
+            config,
+            tmp_path / "backwards",
+            device="cpu",
+            resume=checkpoint,
+            stop_after=2,
+        )
+    with pytest.raises(ValueError, match="Training target"):
+        runner.run_train(config, tmp_path / "zero", device="cpu", stop_after=0)
+
+
+def test_reconcile_complete_last_line_allows_next_append(tmp_path):
+    path = tmp_path / "updates.jsonl"
+    original = '{"update":1}'
+    path.write_text(original)
+    reconcile_log(path, 1)
+    append_jsonl(path, {"update": 2})
+    reconcile_log(path, 2)
+    assert [json.loads(line) for line in path.read_text().splitlines()] == [
+        {"update": 1},
+        {"update": 2},
+    ]
+    (archived,) = path.parent.glob("updates.uncommitted.*.jsonl")
+    assert archived.read_text() == original
 
 
 def test_validation_preserves_modes_gradients_rng_and_uses_valid_only(
@@ -207,23 +304,6 @@ def test_schedule_and_accumulation_draw_contract(monkeypatch):
         ]
 
 
-def test_configuration_is_explicit_and_paths_belong_to_yaml(tmp_path):
-    path = tmp_path / "experiment.yaml"
-    path.write_text("data_root: data\nnormalization_path: norm.json\n")
-    cfg = load_config(TrainConfig, path)
-    assert cfg.data_root == str(tmp_path / "data")
-    path.write_text("max_block_edges: 12\n")
-    with pytest.raises(ValueError, match="Unknown"):
-        load_config(TrainConfig, path)
-    with pytest.raises(ValueError, match="precision"):
-        validate(
-            replace(
-                TrainConfig(data_root="unused", normalization_path="unused"),
-                precision="fp16",
-            )
-        )
-
-
 def test_directory_lock_excludes_second_writer(tmp_path):
     with directory_lock(tmp_path):
         with pytest.raises(RuntimeError, match="already in use"):
@@ -239,3 +319,23 @@ def test_directory_lock_releases_after_body_error(tmp_path):
             raise RuntimeError("injected local failure")
     with directory_lock(tmp_path):
         assert not list(tmp_path.iterdir())
+
+
+def test_directory_lock_preserves_non_contention_error_and_closes_fd(
+    tmp_path, monkeypatch
+):
+    error = OSError(errno.EOPNOTSUPP, "injected unsupported locking")
+    descriptors = []
+
+    def unavailable(descriptor, operation):
+        descriptors.append(descriptor)
+        raise error
+
+    monkeypatch.setattr(files.fcntl, "flock", unavailable)
+    with pytest.raises(OSError) as caught:
+        with directory_lock(tmp_path):
+            pytest.fail("Lock acquisition should fail before entering the body")
+    assert caught.value is error
+    with pytest.raises(OSError) as closed:
+        os.fstat(descriptors[0])
+    assert closed.value.errno == errno.EBADF

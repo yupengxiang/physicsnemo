@@ -85,8 +85,10 @@ def _run_train(config, output, source, device, resume, stop_after):
         if stop_after is None
         else min(config.max_updates, stop_after)
     )
-    if end <= start:
-        raise ValueError("stop_after must exceed the committed update")
+    if end < start or (not resume and end == start):
+        raise ValueError(
+            "Training target must advance a new run or reach the resumed update"
+        )
 
     def prepare_output():
         reconcile_log(output / "updates.jsonl", start)
@@ -108,6 +110,10 @@ def _run_train(config, output, source, device, resume, stop_after):
     committed = completed = start
     progress = {"phase": "initialization", "update": start, "rank": distributed.rank()}
 
+    def set_progress(phase, update):
+        progress.update(phase=phase, update=update)
+        write_json(output / f"progress.rank{distributed.rank()}.json", progress)
+
     def save(update):
         save_checkpoint(
             output / "last.pt",
@@ -125,6 +131,7 @@ def _run_train(config, output, source, device, resume, stop_after):
         )
 
     def validate_at(update):
+        set_progress("validation", update)
         return distributed.primary_call(
             lambda: record_validation(
                 distributed.unwrap(model),
@@ -140,9 +147,12 @@ def _run_train(config, output, source, device, resume, stop_after):
         )
 
     try:
+        set_progress("initialization", start)
+        if (resume or bank is not None) and distributed.primary_call(
+            lambda: not (output / "last.pt").exists()
+        ):
+            save(start)
         if bank is not None:
-            if distributed.primary_call(lambda: not (output / "last.pt").exists()):
-                save(start)
             history, best = distributed.primary_call(
                 lambda: restore_validation_history(
                     output,
@@ -153,11 +163,9 @@ def _run_train(config, output, source, device, resume, stop_after):
                 )
             )
             if not history or history[-1]["update"] != start:
-                progress.update(phase="validation", update=start)
                 best = validate_at(start)
         for update in range(start, end):
-            progress.update(phase="training", update=update + 1)
-            write_json(output / f"progress.rank{distributed.rank()}.json", progress)
+            set_progress("training", update + 1)
             record = train_update(
                 model, optimizer, task, source, config, update, device
             )
@@ -187,7 +195,6 @@ def _run_train(config, output, source, device, resume, stop_after):
                 save(completed)
                 committed = completed
             if validate_now:
-                progress.update(phase="validation")
                 best = validate_at(completed)
     except Exception as error:
         write_json(
@@ -214,4 +221,5 @@ def _run_train(config, output, source, device, resume, stop_after):
         "best_validation": best,
     }
     distributed.primary_call(lambda: write_json(output / "result.json", result))
+    set_progress("complete", end)
     return result

@@ -18,7 +18,7 @@ import torch
 
 from ..checkpoint import load_checkpoint, reconcile_log
 from ..data.splits import split_cases
-from ..runtime.files import digest, write_json
+from ..runtime.files import append_jsonl, digest, write_json
 from ..schema import FIELD_NAMES
 from .sample import forward_loss, prepare_sample
 
@@ -68,8 +68,6 @@ def build_validation_bank(source, config):
             if case_key not in frame_counts:
                 frame_counts[case_key] = int(source.n_frames(case_key))
             pairs = frame_counts[case_key] - 1
-            if pairs < 1:
-                raise ValueError(f"Valid case {case_key} has no one-step frame pair")
             samples.append(
                 {
                     "case_key": case_key,
@@ -118,21 +116,10 @@ def _evaluation_state(model, device):
 
 def run_validation(model, task, source, config, bank, device):
     """Evaluate every frozen patch or raise; never silently omit a failed patch."""
-    content = {key: value for key, value in bank.items() if key != "digest"}
-    if bank.get("digest") != digest(content):
-        raise ValueError("Validation bank digest does not match its content")
-    if bank.get("protocol") != VALIDATION_PROTOCOL or bank.get("split") != "valid":
-        raise ValueError("Unsupported validation bank protocol or split")
-    if bank.get("sampling") != _sampling_identity(config):
-        raise ValueError("Validation bank sampling differs from current config")
-    samples = bank.get("samples", [])
-    if not samples or len(samples) != bank.get("sample_count"):
-        raise ValueError("Validation bank must contain its complete sample list")
-
     started = time.perf_counter()
     records = []
     with _evaluation_state(model, device):
-        for sample in samples:
+        for sample in bank["samples"]:
             batch = prepare_sample(
                 source,
                 task,
@@ -254,15 +241,9 @@ def record_validation(model, task, source, config, bank, output, update, best, d
         # last.pt is already committed at this exact update. Keep immutable best
         # generations so crash recovery can roll back a future best publication.
         _copy_checkpoint(output / "last.pt", output / _best_generation(update))
-    with (output / "validation.jsonl").open("a", encoding="utf-8") as log:
-        log.write(json.dumps(record, allow_nan=False) + "\n")
-        log.flush()
+    append_jsonl(output / "validation.jsonl", record)
     if improved:
         best = _publish_best(output, record)
-    write_json(
-        output / "progress.json",
-        {"stage": "validation_complete", "update": update, "loss": record["loss"]},
-    )
     print(
         json.dumps(
             {

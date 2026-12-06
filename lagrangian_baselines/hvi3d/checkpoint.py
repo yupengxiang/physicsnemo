@@ -98,11 +98,7 @@ def load_checkpoint(path, *, training=False):
 
 def restore_training(payload, model, optimizer, identity, device):
     state = payload["training"]
-    if (
-        state is None
-        or state["identity"] != identity
-        or state["world_size"] != distributed.world_size()
-    ):
+    if state["identity"] != identity or state["world_size"] != distributed.world_size():
         raise ValueError(
             "Resume requires matching configuration, data, normalization and world size"
         )
@@ -118,14 +114,14 @@ def reconcile_log(path, completed_update):
         return
     original = path.read_text()
     kept = []
-    for line in original.splitlines(keepends=True):
+    for line in original.splitlines():
         try:
             record = json.loads(line)
         except json.JSONDecodeError:
             break
         if record["update"] > completed_update:
             break
-        kept.append(line)
+        kept.append(line + "\n")
     committed = "".join(kept)
     if committed != original:
         path.with_name(f"{path.stem}.uncommitted.{time.time_ns()}.jsonl").write_text(
