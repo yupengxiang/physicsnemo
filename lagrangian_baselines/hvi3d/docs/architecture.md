@@ -21,12 +21,12 @@
 | `training/windows.py`、`core_sampling.py` | 确定性相邻帧窗口、均匀 anchor 与监督 core | 训练策略；grid core 只消费位置，halo 另由 graph 提供 |
 | `training/sample.py` | LocalBatch 准备与无副作用 forward loss | 组合 reader、core、radius、halo、task 和 model |
 | `training/step.py` | 全局 draw、LR、optimizer、累积/DDP 单次更新 | 复用 sample；训练与 benchmark 共用同一更新实现 |
-| `training/runner.py`、`validation.py` | 整场训练生命周期；固定验证 bank、状态保护、最佳代次发布 | runner 组合 step、validation、checkpoint、runtime；验证复用 sample |
+| `training/runner.py`、`validation.py` | 整场训练生命周期；固定验证 bank、状态保护、最佳代次发布 | runner 独占运行 phase 和恢复收尾；validation 复用 sample，只负责评分和 best 发布 |
 | `evaluation/runner.py` | 请求身份、resume、case 分片、子进程清理及汇总 | 只启动固定 worker 模块；不直接运行 GPU 工况 |
 | `evaluation/worker.py` | 单 GPU 子进程入口、模型构建、逐例执行与失败分类 | 继承父进程指定的 GPU 可见性；调用 rollout |
 | `evaluation/rollout.py` | 每步完整图自回归推进 | 使用 data、task、model、graph、metrics；可选 export |
 | `evaluation/metrics.py`、`results.py` | FP64 指标；逐例提交、精确请求集合汇总 | 指标不依赖 trainer；缺例不发布完整集合总分 |
-| `evaluation/export.py` | 可选 H5/XMF、时间/ID/静态量、完成判定 | 两文件各自原子替换，以同身份配对判断完成；不管理 GPU |
+| `evaluation/export.py` | 可选 H5/XMF、帧顺序、完成判定与发布 | 消费 reader/task 已验证的 CPU 数据；两文件各自原子替换，完整恢复要求同身份配对及指标报告 |
 | `runtime/files.py` | JSON、摘要、纯本地目录锁 | 标准库工具；评估直接使用本地锁 |
 | `runtime/distributed.py`、`device.py` | DDP 通信/RNG/协同锁；GPU 选择与内存预算 | 训练锁通过 rank0 获取并传播错误；退出不增加 collective |
 | `runtime/provenance.py` | 源码与依赖来源 | 从 TASK_ROOT 递归记录正式 Python 模块，排除 tests |
@@ -74,9 +74,13 @@ flowchart TD
 
 数据值在消费边界检查，配置在启动时检查，loss 与推进后的状态检查有限性，结果在提交边界核对身份。内部受控张量不重复同一份全量校验。GPU 位置供 core 选择和构图复用，只有 HDF5 行读取需要的 IDs 返回 CPU。
 
+core/window 消费已验证配置和 reader 产生的非空样本域；core 仍检查新生成坐标的有限性与数值范围。validation 每次消费当前运行构建的固定 bank，持久化 history/best 的身份验证保留。writer 消费 float64 时间、int64 粒子 ID、CPU 引用张量及 FP32 物理状态，固定既有 chunk 布局；不再重复扫描原始物理值。
+
+评估的两个完成检查保留不同职责：父进程廉价检查报告与导出配对，worker 完整匹配时间、粒子、静态量和 H5 中的指标报告。缺文件视为待计算；权限、文件系统不支持或一般 I/O 故障直接报告。目录锁也只把真实锁竞争转换为占用信息。
+
 目录锁有两种调用环境：评估父进程直接用 `files.directory_lock`；多卡训练使用 `distributed.run_lock`，只有 rank0 实际持锁，获取失败向其他 rank 传播。退出路径只释放本地资源，不等待可能已失败的 peer。
 
-任务目录保存共享的物理协议、读取与指标。模型用 `models/<模型>.py` 命名，配置用 `configs/<模型>_<用途>.yaml` 命名，产物按 `outputs/<任务>/<模型>/` 隔离。目前只实现 GNS；新增模型时再添加实际需要的接入方式。迁移记录与后续本地工作见[重构交接](refactor_handoff.md)。
+任务目录保存共享的物理协议、读取与指标。模型用 `models/<模型>.py` 命名，配置用 `configs/<模型>_<用途>.yaml` 命名，产物按 `outputs/<任务>/<模型>/` 隔离。目前只实现 GNS；新增模型时再添加实际需要的接入方式。本轮实现与验证见[简洁性重构](simplicity_refactor.md)，剩余工作见[本地交接](simplicity_handoff.md)。
 
 ## 上游复用边界
 

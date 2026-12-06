@@ -2,6 +2,8 @@
 
 [任务入口](../README.md) · [当前结构](architecture.md) · [云端验证记录](refactor_validation.md)
 
+本文保留首次目录迁移（`a293d58c` → `a82ae7b2`）的交接记录。后续简洁性修复、当前验证状态与待办以[本轮实现记录](simplicity_refactor.md)和[本地交接](simplicity_handoff.md)为准。
+
 ## 当前状态与范围
 
 本分支已完成上一轮审阅中的 B1–B6 代码迁移、调用者更新、测试归位和用户文档更新。基准提交为 `a293d58c9d529dfe3cd5743bdbf68de63ca73255`，目标分支为 `refactor/hvi3d-module-boundaries`。实现及交接文件全部位于 `lagrangian_baselines/`；官方目录和根依赖配置未修改。
@@ -176,6 +178,6 @@ CUDA_VISIBLE_DEVICES='' "$HVI_VTK_PYTHON" -m lagrangian_baselines.hvi3d.diagnost
 
 在同一 PR 更新验证记录：每项列出 `PASSED / FAILED / SKIPPED / BLOCKED / NOT_RUN`、实际命令、解释器/卡/输入/工件、结果与日志位置。若发现图/ID/采样/权重键/identity/恢复/导出语义变化，暂停该项并修复，不合并；完成剩余验收后再由维护者决定是否合并。
 
-## 已知独立问题
+## 后续已修复的入口问题
 
-benchmark 的程序化 `main(argv)` 转入 torchrun 时仍从 `sys.argv[1:]` 重建参数。这是审阅时记录的既有行为，正常文档中的 shell 命令不受此入口差异影响。本次没有修复，若要修复请单独提交并验证程序化调用，不与科学协议或本次结构变更混在一起。
+首次目录迁移时保留了 benchmark 程序化 `main(argv)` 转入 torchrun 后重新读取 `sys.argv[1:]` 的既有问题。该问题已在后续简洁性重构 F05 中修复，并覆盖显式 argv 与 diagnostics shell 路由；具体证据见[本轮记录](simplicity_refactor.md)。

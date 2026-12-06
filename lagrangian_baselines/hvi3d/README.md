@@ -11,6 +11,8 @@
 | [结构与职责](docs/architecture.md) | 模块分工及调用关系 |
 | [物理与实验协议](docs/protocol.md) | 输入、增量、局部样本权重、图、指标与计时 |
 | [开发说明](docs/development.md) | 测试、诊断、工件与数值验收 |
+| [简洁性重构与验证](docs/simplicity_refactor.md) | 本轮修复、接口收敛和实际云端证据 |
+| [本地 agent 交接](docs/simplicity_handoff.md) | 剩余数据布局、CUDA、生产工件与独立读回验收 |
 
 ## 目录
 
@@ -56,6 +58,8 @@ bash lagrangian_baselines/hvi3d/scripts/setup_env.sh
   --resume outputs/hvi3d/gns/runs/new_run/last.pt
 ```
 
+当目标更新数等于 checkpoint 已提交的更新数时，恢复会补齐未完成的验证和结果发布，不再执行 optimizer 更新。恢复到新空目录时，会先在该目录保存对应的 `last.pt`；已有运行目录仍从自己的 `last.pt` 恢复。训练阶段进度统一记录在 `progress.rankN.json`，验证评分和最佳代次记录在 `validation.jsonl`、`best.json`。
+
 ## 推理
 
 本机已有的 110k／120k 评估权重位于 `outputs/hvi3d/gns/checkpoints/`。它们采用当前 v2 格式，只含评估权重；新训练生成的 `last.pt` 另外保存完整恢复状态。
@@ -72,7 +76,9 @@ bash lagrangian_baselines/hvi3d/scripts/setup_env.sh
 
 `--resume` 跳过身份一致且完整的结果，失败或缺失工况从第一帧重跑；配置身份变化需要新输出目录。显式加 `--export-trajectories` 才生成 H5/XMF；为已有指标补导出时使用 `--resume --export-trajectories`。缺失工况时不生成完整划分总分。
 
-评估配置现名为 `gns_eval.yaml`。已有启动脚本若显式指定旧名 `gns_inference.yaml`，请更新该路径；配置键值、公共命令和既有 v2 权重格式保持不变。结构迁移及本地验收清单见[重构交接](docs/refactor_handoff.md)。
+若 H5/XMF 已完成且 H5 内有指标报告，但 `metrics.json` 尚未提交，恢复会直接补提交指标；若指标 JSON 和 H5 报告都缺失，则从第一帧重算。已有有效指标 JSON 时，父进程依据该报告和完整导出配对判断跳过。单例或短 rollout 的汇总记录实际请求范围与完成状态，不声明其满足完整 benchmark 范围。
+
+评估配置现名为 `gns_eval.yaml`。已有启动脚本若显式指定旧名 `gns_inference.yaml`，请更新该路径；配置键值、公共命令和既有 v2 权重格式保持不变。当前本地验收清单见[重构交接](docs/simplicity_handoff.md)，首次目录迁移记录保留在[结构交接](docs/refactor_handoff.md)。
 
 ## 测速与曲线
 
