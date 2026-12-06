@@ -38,13 +38,16 @@ def select_evaluation_cases(data_root, evaluation_index, split, requested=None):
             )
     if split == "background" and requested is None:
         raise ValueError("Background requires its explicit frozen 118-case list")
-    cases = allowed if requested is None else list(requested)
+    cases = allowed if requested is None else requested
     if (
-        not cases
+        not isinstance(cases, list)
+        or not cases
         or not all(isinstance(case, str) for case in cases)
-        or len(cases) != len(set(cases))
     ):
         raise ValueError("Case selection must be a nonempty unique string list")
-    if not set(cases) <= set(allowed):
+    selected = set(cases)
+    if len(selected) != len(cases):
+        raise ValueError("Case selection must be a nonempty unique string list")
+    if not selected <= set(allowed):
         raise ValueError(f"Requested cases do not belong to {split}")
-    return index, [case for case in allowed if case in set(cases)], fingerprint
+    return index, [case for case in allowed if case in selected], fingerprint

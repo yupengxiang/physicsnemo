@@ -123,33 +123,8 @@ def select_grid_core(
     sorting an entire cell index. Fixed-origin half-open cells are defined in
     FP64 normalized coordinates. Subsequent octants split only their parent
     membership, making the hierarchy disjoint even at rounded boundaries.
+    Coordinates and sampling settings come from the reader and validated config.
     """
-    if (
-        isinstance(target_size, (bool, np.bool_))
-        or not isinstance(target_size, Integral)
-        or target_size < 1
-    ):
-        raise ValueError("target_size must be a positive integer")
-    if (
-        isinstance(cell_size, (bool, str))
-        or not isinstance(cell_size, (int, float))
-        or not math.isfinite(cell_size)
-        or cell_size <= 0
-    ):
-        raise ValueError("cell_size must be finite and positive, in metres")
-    if not isinstance(positions, torch.Tensor):
-        raise TypeError("positions must be a CPU or CUDA tensor")
-    if positions.ndim != 2 or positions.shape[1] != 3 or not len(positions):
-        raise ValueError("positions must have nonempty shape (N, 3)")
-    if positions.device.type not in ("cpu", "cuda") or positions.dtype not in (
-        torch.float16,
-        torch.bfloat16,
-        torch.float32,
-        torch.float64,
-    ):
-        raise ValueError(
-            "positions must contain real floating coordinates on CPU or CUDA"
-        )
     count = len(positions)
     if anchor is None:
         token = json.dumps(

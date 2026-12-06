@@ -32,8 +32,6 @@ def _candidate_radius(pos: torch.Tensor, radius: float) -> float:
     float32 hash-grid/dot implementation, not arbitrary future search kernels.
     The final graph always uses the original radius and CPU FP64 predicate.
     """
-    if pos.dtype != torch.float32:
-        raise ValueError("Warp candidate bounds require float32 positions")
     scale = float(pos.detach().abs().max().item()) if pos.numel() else 0.0
     if not (2.0**-30 <= radius <= 2.0**30) or scale / radius > 2.0**20:
         raise ValueError(
@@ -45,19 +43,16 @@ def _candidate_radius(pos: torch.Tensor, radius: float) -> float:
     return float(np.nextafter(np.float32(expanded), np.float32(np.inf)))
 
 
-def _strict_candidate_edges(
+def _strict_candidate_mask(
     points: np.ndarray, src: np.ndarray, dst: np.ndarray, radius: float
 ) -> np.ndarray:
-    """Apply precisely the scipy path's NumPy FP64 predicate to candidates."""
-    if points.dtype != np.float64:
-        raise ValueError("Strict candidate filtering requires float64 coordinates")
+    """Apply the reference CPU FP64 predicate to candidate endpoints."""
     delta = points[dst] - points[src]
-    keep = np.einsum("ij,ij->i", delta, delta) < radius * radius
-    return np.stack((src[keep], dst[keep]))
+    return np.einsum("ij,ij->i", delta, delta) < radius * radius
 
 
 @torch.no_grad()
-def gpu_strict_candidate_edges(points64, src, dst, radius, *, statistics=None):
+def gpu_strict_candidate_edges(points64, src, dst, radius):
     """FP64 strict filter with CPU resolution of all near-boundary decisions.
 
     Float32 coordinates convert exactly to FP64. In the supported Warp radius
@@ -67,8 +62,6 @@ def gpu_strict_candidate_edges(points64, src, dst, radius, *, statistics=None):
     Borderline candidates use precisely the reference CPU einsum predicate.
     No full edge list or full coordinate array is transferred to CPU here.
     """
-    if points64.dtype != torch.float64 or points64.device.type != "cuda":
-        raise ValueError("GPU strict filtering requires CUDA float64 coordinates")
     src = src.to(dtype=torch.int64)
     dst = dst.to(dtype=torch.int64)
     delta = points64[dst] - points64[src]
@@ -95,25 +88,13 @@ def gpu_strict_candidate_edges(points64, src, dst, radius, *, statistics=None):
         count = ambiguous.numel()
         cpu_src = np.arange(count, dtype=np.int64)
         cpu_dst = cpu_src + count
-        exact = _strict_candidate_edges(compact_points, cpu_src, cpu_dst, radius)
-        exact_keep = np.zeros(count, dtype=bool)
-        exact_keep[exact[0]] = True
+        exact_keep = _strict_candidate_mask(compact_points, cpu_src, cpu_dst, radius)
         keep[ambiguous] = torch.from_numpy(exact_keep).to(device=keep.device)
-    if statistics is not None:
-        statistics["candidate_edges"] = statistics.get("candidate_edges", 0) + len(src)
-        statistics["ambiguous_edges"] = (
-            statistics.get("ambiguous_edges", 0) + ambiguous.numel()
-        )
-        statistics["cpu_boundary_endpoint_coordinates"] = (
-            statistics.get("cpu_boundary_endpoint_coordinates", 0)
-            + 2 * ambiguous.numel()
-        )
-        statistics["full_edge_d2h_during_construction"] = False
     return torch.stack((src[keep], dst[keep]))
 
 
 @torch.no_grad()
-def build_radius_graph(pos, radius, *, query_chunk_size=2_000_000, statistics=None):
+def build_radius_graph(pos, radius, *, query_chunk_size=2_000_000):
     if (
         pos.device.type != "cuda"
         or pos.dtype != torch.float32
@@ -145,7 +126,6 @@ def build_radius_graph(pos, radius, *, query_chunk_size=2_000_000, statistics=No
                 indices[1],
                 indices[0].to(torch.int64) + begin,
                 radius,
-                statistics=statistics,
             )
             chunks.append(chunk)
         del found
@@ -154,23 +134,13 @@ def build_radius_graph(pos, radius, *, query_chunk_size=2_000_000, statistics=No
         if chunks
         else torch.empty((2, 0), dtype=torch.int64, device=points.device)
     )
-    result = make_graph(edges, len(points))
-    if statistics is not None:
-        statistics["strict_edges"] = result.num_edges
-        statistics["candidate_radius"] = candidate_radius
-        statistics["radius"] = radius
-        statistics["device"] = str(points.device)
-    return result
+    return make_graph(edges, len(points))
 
 
 def edge_features(
     pos: torch.Tensor, edge_index: torch.Tensor, radius: float
 ) -> torch.Tensor:
     """Return normalized displacement and Gaussian distance, in edge order."""
-    if pos.ndim != 2 or pos.shape[1] != 3:
-        raise ValueError("positions must have shape (N, 3)")
-    if edge_index.device != pos.device:
-        raise ValueError("positions and edge_index must be on the same device")
     displacement = (pos[edge_index[1]] - pos[edge_index[0]]) / radius
     weight = torch.exp(-displacement.square().sum(-1, keepdim=True))
     return torch.cat((displacement, weight), dim=-1)
