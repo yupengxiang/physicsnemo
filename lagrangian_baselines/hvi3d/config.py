@@ -96,21 +96,19 @@ def validate(config):
     return config
 
 
-def load_config(kind, path=None):
+def load_config(kind, path):
     """YAML paths resolve against that YAML; command-line paths use cwd."""
-    values = {}
-    if path is not None:
-        path = Path(path).expanduser().resolve()
-        values = yaml.safe_load(path.read_text()) or {}
-        if not isinstance(values, dict):
-            raise ValueError("Configuration must be a mapping")
-        unknown = set(values) - {field.name for field in fields(kind)}
-        if unknown:
-            raise ValueError(f"Unknown configuration keys: {sorted(unknown)}")
-        for key in ("data_root", "normalization_path", "evaluation_index"):
-            if key in values:
-                candidate = Path(values[key]).expanduser()
-                values[key] = str((path.parent / candidate).resolve())
-        if "adam_betas" in values:
-            values["adam_betas"] = tuple(values["adam_betas"])
+    path = Path(path).expanduser().resolve()
+    values = yaml.safe_load(path.read_text())
+    if not isinstance(values, dict):
+        raise ValueError("Configuration must be a mapping")
+    unknown = set(values) - {field.name for field in fields(kind)}
+    if unknown:
+        raise ValueError(f"Unknown configuration keys: {sorted(unknown)}")
+    for key in ("data_root", "normalization_path", "evaluation_index"):
+        if key in values:
+            candidate = Path(values[key]).expanduser()
+            values[key] = str((path.parent / candidate).resolve())
+    if "adam_betas" in values:
+        values["adam_betas"] = tuple(values["adam_betas"])
     return validate(kind(**values))
